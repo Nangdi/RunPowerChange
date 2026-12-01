@@ -28,7 +28,10 @@ using UnityEngine.UI;
 //  - 아래 칸: 랭킹 칸에 고정하고, 발전왕 표에 PLAYER 줄을 지금 순위 자리에 끼워 넣는다 (레인 색 강조). 5위 밖이면 맨 아래 줄.
 //    판매왕 표는 평소 1~5위 그대로.
 //  - 순위 기준은 32형 발전 화면의 "지금 기록이면 몇 등"과 같다 (WheelSession.LiveEnergyRank: 오늘 기록 + 같이 달리는 상대의 지금 발전량).
-//  - 접전에서 순위가 깜박이지 않게, 바뀐 순위가 LiveRankHoldSeconds 동안 이어질 때만 화면에 반영한다 (위 상자와 아래 표가 같은 값).
+//  - 기록을 제치며 바뀌는 순위는 바로 반영한다 (기록은 그대로고 내 발전량은 늘기만 해서 깜박일 일이 없다).
+//    두 선수 사이의 앞뒤만, 접전에서 깜박이지 않게 뒤바뀐 순서가 LiveRankHoldSeconds 동안 이어질 때 바꾼다.
+//    (전에는 순위 전체에 유지 시간을 걸어서, 기록이 촘촘하면 순위가 계속 바뀌는 쪽만 옛 순위에 묶여
+//     발전량이 더 많은 선수가 더 낮은 순위로 보일 수 있었다.) 위 상자와 아래 표는 같은 값.
 // 캔버스 출력 디스플레이는 Setting.json spectatorDisplayIndex 를 따른다.
 public class SpectatorScreen : MonoBehaviour
 {
@@ -98,7 +101,7 @@ public class SpectatorScreen : MonoBehaviour
     [Tooltip("순위 숫자 색")]
     [SerializeField] private Color liveRankColor = new Color32(251, 176, 59, 255);
 
-    // 바뀐 순위가 이 시간(초) 이어져야 화면에 반영한다 (접전에서 깜박임 방지)
+    // 두 선수의 앞뒤가 뒤바뀐 채로 이 시간(초) 이어져야 순위에 반영한다 (접전에서 깜박임 방지)
     private const float LiveRankHoldSeconds = 0.5f;
     // 달리는 동안 발전왕 표를 다시 그리는 간격(초) (PLAYER 줄 발전량 숫자)
     private const float LiveTableRefreshSeconds = 0.2f;
@@ -106,11 +109,14 @@ public class SpectatorScreen : MonoBehaviour
     private class LiveRank
     {
         public int shown;          // 화면에 보이는 순위 (0 = 표시 안 함)
-        public int pending;        // 바뀌려는 순위
-        public float pendingSince;
         public float popTime = -1f;
     }
     private LiveRank[] liveRanks;
+    private bool[] liveRunning;
+    // 달리는 두 선수 i<j 의 화면상 앞뒤: 1 = i 가 앞, -1 = j 가 앞, 0 = 같음(둘 다 0 Wh 등)
+    private int[,] liveOrder;
+    // liveOrder 와 반대 순서가 시작된 시각 (-1 = 없음)
+    private float[,] liveOrderSince;
     private bool liveTableShown;
     private float nextLiveTableTime;
 
@@ -255,52 +261,81 @@ public class SpectatorScreen : MonoBehaviour
 
     private void UpdateLiveRanks()
     {
-        if (liveRanks == null || liveRanks.Length != sessions.Length)
+        int n = sessions.Length;
+        if (liveRanks == null || liveRanks.Length != n)
         {
-            liveRanks = new LiveRank[sessions.Length];
-            for (int i = 0; i < liveRanks.Length; i++) liveRanks[i] = new LiveRank();
+            liveRanks = new LiveRank[n];
+            for (int i = 0; i < n; i++) liveRanks[i] = new LiveRank();
+            liveRunning = new bool[n];
+            liveOrder = new int[n, n];
+            liveOrderSince = new float[n, n];
         }
 
         var round = GameRound.Instance;
         bool enabled = LiveRankEnabled && round != null && round.Current == GameRound.Phase.Run;
         float now = Time.unscaledTime;
-        for (int i = 0; i < sessions.Length; i++)
+        for (int i = 0; i < n; i++)
+            liveRunning[i] = enabled && sessions[i] != null && sessions[i].IsRunning && round.IsParticipant(sessions[i]);
+
+        // 선수끼리 앞뒤 (발전량 비교, 뒤바뀐 순서는 LiveRankHoldSeconds 이어져야 반영)
+        for (int i = 0; i < n; i++)
+            for (int j = i + 1; j < n; j++)
+            {
+                if (!liveRunning[i] || !liveRunning[j])
+                {
+                    liveOrder[i, j] = 0;
+                    liveOrderSince[i, j] = -1f;
+                    continue;
+                }
+                float diff = sessions[i].EnergyWh - sessions[j].EnergyWh;
+                int raw = diff > 0f ? 1 : diff < 0f ? -1 : 0;
+                int cur = liveOrder[i, j];
+                if (raw == 0 || raw == cur) liveOrderSince[i, j] = -1f;
+                else if (cur == 0) { liveOrder[i, j] = raw; liveOrderSince[i, j] = -1f; }   // 같다가 처음 갈림: 바로
+                else if (liveOrderSince[i, j] < 0f) liveOrderSince[i, j] = now;
+                else if (now - liveOrderSince[i, j] >= LiveRankHoldSeconds)
+                {
+                    liveOrder[i, j] = raw;
+                    liveOrderSince[i, j] = -1f;
+                }
+            }
+
+        for (int i = 0; i < n; i++)
         {
             WheelSession s = sessions[i];
             LiveRank live = liveRanks[i];
-            bool running = enabled && s != null && s.IsRunning && round.IsParticipant(s);
-            if (!running)
+            if (!liveRunning[i])
             {
-                live.shown = live.pending = 0;
+                live.shown = 0;
                 live.popTime = -1f;
             }
             else
             {
-                int raw = s.LiveEnergyRank;
-                if (live.shown <= 0) live.shown = raw;   // 달리기 시작: 바로 보여 줌
-                else if (raw == live.shown) live.pending = 0;
-                else if (raw != live.pending)
+                // WheelSession.LiveEnergyRank 와 같은 계산에서 선수끼리 비교만 위 앞뒤를 쓴다
+                int rank = WheelRankingStore.TotalRank(WheelRankingStore.Kind.Energy, s.EnergyWh);
+                for (int j = 0; j < n; j++)
+                    if (j != i && liveRunning[j] && LiveAhead(j, i)) rank++;
+                if (rank != live.shown)
                 {
-                    live.pending = raw;
-                    live.pendingSince = now;
-                }
-                else if (now - live.pendingSince >= LiveRankHoldSeconds)
-                {
-                    bool up = raw < live.shown;
-                    Debug.Log($"[Spectator] PLAYER {s.WheelId:00} 실시간 순위 {live.shown} → {raw}위 (오늘 {s.LiveTotal}명)");
-                    live.shown = raw;
-                    live.pending = 0;
-                    if (up)
+                    if (live.shown > 0)
                     {
-                        live.popTime = now;
-                        LiveRankUp?.Invoke(s.WheelId, raw);
+                        Debug.Log($"[Spectator] PLAYER {s.WheelId:00} 실시간 순위 {live.shown} → {rank}위 (오늘 {s.LiveTotal}명)");
+                        if (rank < live.shown)
+                        {
+                            live.popTime = now;
+                            LiveRankUp?.Invoke(s.WheelId, rank);
+                        }
                     }
+                    live.shown = rank;
                     nextLiveTableTime = 0f;   // 표도 바로 다시 그림
                 }
             }
             ShowLiveRankBox(i, s, live, now);
         }
     }
+
+    // 화면상 선수 a 가 b 보다 앞인지
+    private bool LiveAhead(int a, int b) => a < b ? liveOrder[a, b] == 1 : liveOrder[b, a] == -1;
 
     private void ShowLiveRankBox(int i, WheelSession s, LiveRank live, float now)
     {

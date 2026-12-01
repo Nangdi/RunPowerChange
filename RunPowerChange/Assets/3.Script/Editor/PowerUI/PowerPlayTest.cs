@@ -122,6 +122,8 @@ public static class PowerPlayTest
         SessionState.SetBool(FollowKey, true);
         SessionState.SetBool(GripKey, false);
         SessionState.SetBool(LiveKey, false);
+        SessionState.SetBool(LiveDenseKey, false);
+        SessionState.SetBool(LiveTieKey, false);
     }
 
     // 손잡이 점검: 2인 경주를 같은 속도로 30초 달리고, 쳇바퀴 1 만 GripScript 구간 동안 손잡이를 놓는다 (FREE → HOLD).
@@ -144,6 +146,40 @@ public static class PowerPlayTest
     }
 
     private static bool LiveMode => SessionState.GetBool(LiveKey, false);
+
+    // 촘촘한 기록 점검: 오늘 기록 40개를 좁은 간격으로 깔고, 쳇바퀴 2 가 계속 더 빨리 달린다 (기록을 0.5초보다 자주 제침).
+    // 화면 순위(lr)가 실제 순위(r)를 따라가고, 발전량이 많은 쪽이 항상 같거나 높은 순위인지 본다.
+    private const string LiveDenseKey = "PowerPlayTest.LiveDenseScenario";
+    public static void StartLiveRankDense(string dir)
+    {
+        StartLiveRank(dir);
+        SessionState.SetBool(LiveDenseKey, true);
+    }
+    private static bool LiveDense => SessionState.GetBool(LiveDenseKey, false);
+
+    // 접전 점검: 두 선수가 0.2초마다 번갈아 빨라져 발전량 앞뒤가 0.4초마다 뒤바뀐다 (기록 없음).
+    // 순위 유지 시간(0.5초)보다 짧게 뒤바뀌므로 화면 순위(lr)가 깜박이지 않아야 한다.
+    private const string LiveTieKey = "PowerPlayTest.LiveTieScenario";
+    public static void StartLiveRankTie(string dir)
+    {
+        StartLiveRank(dir);
+        SessionState.SetBool(LiveTieKey, true);
+    }
+    private static bool LiveTie => SessionState.GetBool(LiveTieKey, false);
+    // 두 선수 같은 속도. 2~12초는 쳇바퀴 2 발전량을 1 보다 조금 많게/적게 0.3초마다 번갈아 덮어쓰고(유지 시간보다 짧음 → 순위 그대로),
+    // 12~20초는 1초마다 번갈아 덮어쓴다(유지 시간보다 김 → 0.5초 늦게 따라 바뀜). 속도 평활 때문에 속도로는 짧은 뒤바뀜을 만들 수 없어서다.
+    private static readonly float[,] LiveTieScript = { { 0f, 12f, 12f } };
+    private static System.Reflection.PropertyInfo energyProp;
+    private static void TieJitter(float t)
+    {
+        float half = t >= 2f && t < 12f ? 0.3f : t >= 12f && t < 20f ? 1f : 0f;
+        if (half <= 0f) return;
+        bool p2Ahead = Mathf.FloorToInt((t - 2f) / half) % 2 == 0;
+        energyProp ??= typeof(WheelSession).GetProperty("EnergyWh");
+        float e1 = Session(1).EnergyWh;
+        energyProp.SetValue(Session(2), e1 + (p2Ahead ? 0.0004f : -0.0004f));
+    }
+    private static readonly float[,] LiveDenseScript = { { 0f, 12f, 18f }, { 12f, 14f, 15f }, { 20f, 16f, 14f } };
     // (달리기 시작 후 초, 쳇바퀴 1 km/h, 쳇바퀴 2 km/h)
     private static readonly float[,] LiveScript = { { 0f, 6f, 12f }, { 10f, 20f, 12f } };
     private static readonly float[] LiveCaptureAt = { 3f, 9f, 15f, 21f, 27f };
@@ -152,9 +188,10 @@ public static class PowerPlayTest
     private static void SeedLiveRecords()
     {
         var c = Cfg;
-        for (int k = 1; k <= 8; k++)
+        int count = LiveTie ? 0 : LiveDense ? 40 : 8;
+        for (int k = 1; k <= count; k++)
         {
-            float wh = 0.011f * k;
+            float wh = LiveDense ? 0.0015f * k : 0.011f * k;
             var s = Session(k % 2 == 0 ? 2 : 1);
             s.Ranking.Add(new PowerRecord
             {
@@ -210,12 +247,13 @@ public static class PowerPlayTest
         var round = GameRound.Instance;
         if (round == null || round.Current != GameRound.Phase.Run) return;
         float t = round.RunElapsed;
-        float[,] script = GripMode ? GripScript : LiveMode ? LiveScript : FollowScript;
+        float[,] script = GripMode ? GripScript : LiveMode ? (LiveTie ? LiveTieScript : LiveDense ? LiveDenseScript : LiveScript) : FollowScript;
         int row = 0;
         for (int i = 0; i < script.GetLength(0); i++)
             if (t >= script[i, 0]) row = i;
         speedKmh[1] = script[row, 1];
         speedKmh[2] = script[row, 2];
+        if (LiveTie) TieJitter(t);
 
         if (!GripMode) return;
         bool free = t >= GripFreeAt && t < GripHoldAt;
@@ -243,7 +281,7 @@ public static class PowerPlayTest
         var spec = UnityEngine.Object.FindObjectOfType<SpectatorScreen>();
         var so = spec != null ? new SerializedObject(spec) : null;
         if (followTrace.Length == 0)
-            followTrace.AppendLine("frame,run,kmh1,kmh2,d1,d2,base,lead,cut,tq,lq,vy1,vy2,ahead1,ahead2,behind1,behind2,record,sd1,sd2,e1,e2,sp1,sp2,hr1,hr2,rs1,rs2,ss1,ss2,ss3,lr1,lr2");
+            followTrace.AppendLine("frame,run,kmh1,kmh2,d1,d2,base,lead,cut,tq,lq,vy1,vy2,ahead1,ahead2,behind1,behind2,record,sd1,sd2,e1,e2,sp1,sp2,hr1,hr2,rs1,rs2,ss1,ss2,ss3,lr1,lr2,r1,r2");
         string Active(string prop, int i)
         {
             var arr = so?.FindProperty(prop);
@@ -263,7 +301,7 @@ public static class PowerPlayTest
             $"{Session(1).DistanceM:0.00},{Session(2).DistanceM:0.00},{Session(1).EnergyWh:0.0000},{Session(2).EnergyWh:0.0000}," +
             $"{Session(1).SpeedKmh:0.0},{Session(2).SpeedKmh:0.0},{(Session(1).HandsReleased ? 1 : 0)},{(Session(2).HandsReleased ? 1 : 0)}," +
             $"{stage.Runner(1).SpeedMps:0.00},{stage.Runner(2).SpeedMps:0.00},{stage.ScrollSpeedMps(0):0.00},{stage.ScrollSpeedMps(1):0.00},{stage.ScrollSpeedMps(RaceStage.SpectatorView):0.00}," +
-            $"{(spec != null ? spec.LiveRankShown(1) : -1)},{(spec != null ? spec.LiveRankShown(2) : -1)}");
+            $"{(spec != null ? spec.LiveRankShown(1) : -1)},{(spec != null ? spec.LiveRankShown(2) : -1)},{Session(1).LiveEnergyRank},{Session(2).LiveEnergyRank}");
     }
 
     private static void WritePreviousDayLeader()
