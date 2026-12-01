@@ -72,6 +72,7 @@ public static class PowerPrefabBuilder
             EnsureRecordTagViews();
             EnsureAheadMarkers();
             EnsureBehindMarkers();
+            EnsureSpectatorLiveRank();
             screen = ReferenceResolution;
 
             ApplyToScene(canvasPrefab);
@@ -1010,6 +1011,113 @@ public static class PowerPrefabBuilder
         viewSo.FindProperty("playerLabelSize").floatValue = SpecPlayerLabelSize;
         viewSo.FindProperty("badgeTextColor").colorValue = WhiteColor;
         viewSo.ApplyModifiedPropertiesWithoutUndo();
+    }
+
+    // 85형 실시간 순위 (달리는 동안, SpectatorScreen.UpdateLiveRanks)
+    //  - LiveRank_1/2: PLAYER 01/02 발전량 숫자 바로 아래, 상태 글자(체험중)와 같은 가로 자리에 "현재 3위 / 24명" 상자.
+    //    3D 장면 위에 떠야 해서 화면 밖 표시(Ahead/Behind)와 같은 남색 반투명 둥근 상자 + 흰 글자. 평소에는 꺼 둔다.
+    //  - 발전왕·판매왕 표 1~3줄에도 PLAYER 줄 바탕 띠(Row1~3_Band)를 둔다. 실시간 순위에서는 PLAYER 줄이 위 줄로 올라가기 때문.
+    //    1~3줄 순위 숫자는 판 그림에 그려져 있어 동그라미·숫자 글자는 만들지 않는다. 띠 위치는 4·5줄 띠 간격으로 위로 늘려 잡는다.
+    private const float LiveRankBoxWidth = 470f;
+    private const float LiveRankBoxHeight = 104f;
+    private const float LiveRankGap = 40f;          // 발전량 숫자 칸 아래 끝 ~ 상자 위 끝
+    private const float LiveRankFontSize = 56f;
+
+    private static void EnsureSpectatorLiveRank()
+    {
+        string panelPath = PanelPrefabPath(SpectatorName);
+        GameObject panelRoot = PrefabUtility.LoadPrefabContents(panelPath);
+        try
+        {
+            bool changed = false;
+            var panel = (RectTransform)panelRoot.transform;
+            Sprite rounded = AssetDatabase.GetBuiltinExtraResource<Sprite>("UI/Skin/UISprite.psd");
+            for (int p = 1; p <= 2; p++)
+            {
+                if (panel.Find($"LiveRank_{p}") != null && !rebuildAll) continue;
+                Transform old = panel.Find($"LiveRank_{p}");
+                if (old != null) UnityEngine.Object.DestroyImmediate(old.gameObject);
+                var status = (RectTransform)panel.Find($"Status_{p}");
+                var energy = (RectTransform)panel.Find($"Energy_{p}");
+                float y = energy.anchoredPosition.y - energy.rect.height * 0.5f - LiveRankGap - LiveRankBoxHeight * 0.5f;
+                RectTransform root = Place(CreateRect($"LiveRank_{p}", panel), new Vector2(status.anchoredPosition.x, y),
+                    new Vector2(LiveRankBoxWidth, LiveRankBoxHeight));
+                Image box = AddSprite(StretchFull(CreateRect("Box", root)), rounded, new Color(TextColor.r, TextColor.g, TextColor.b, 0.85f));
+                box.type = Image.Type.Sliced;
+                box.pixelsPerUnitMultiplier = 0.1f;
+                TMP_Text text = AddText(StretchFull(CreateRect("Text", root)),
+                    $"현재 <color={YellowHex}><size=130%>3</size></color>위 <size=70%>/ 24명</size>", LiveRankFontSize, WhiteColor, Weight.ExtraBold);
+                text.enableWordWrapping = false;
+                text.enableAutoSizing = true;
+                text.fontSizeMin = LiveRankFontSize * 0.5f;
+                text.fontSizeMax = LiveRankFontSize;
+                foreach (var g in root.GetComponentsInChildren<Graphic>(true)) g.raycastTarget = false;
+                // 안내 카드·화면 밖 표시보다 뒤 (발전량 숫자 바로 뒤 순서)
+                root.SetSiblingIndex(energy.GetSiblingIndex() + 1);
+                root.gameObject.SetActive(false);
+                changed = true;
+            }
+
+            foreach (string table in new[] { "Bottom_1_Ranking/Table_Energy", "Bottom_1_Ranking/Table_Sale" })
+            {
+                var view = panel.Find(table)?.GetComponent<RankTableView>();
+                if (view == null) continue;
+                var so = new SerializedObject(view);
+                SerializedProperty bands = so.FindProperty("rowBands");
+                if (bands.arraySize < 5) continue;
+                var band4 = bands.GetArrayElementAtIndex(3).objectReferenceValue as Image;
+                var band5 = bands.GetArrayElementAtIndex(4).objectReferenceValue as Image;
+                if (band4 == null || band5 == null || (bands.GetArrayElementAtIndex(0).objectReferenceValue != null && !rebuildAll)) continue;
+                float pitch = band4.rectTransform.anchoredPosition.y - band5.rectTransform.anchoredPosition.y;
+                for (int row = 0; row < 3; row++)
+                {
+                    Transform old = view.transform.Find($"Row{row + 1}_Band");
+                    if (old != null) UnityEngine.Object.DestroyImmediate(old.gameObject);
+                    Image band = UnityEngine.Object.Instantiate(band4, view.transform);
+                    band.name = $"Row{row + 1}_Band";
+                    band.rectTransform.anchoredPosition = band4.rectTransform.anchoredPosition + new Vector2(0f, pitch * (3 - row));
+                    band.transform.SetSiblingIndex(band4.transform.GetSiblingIndex());   // 표 글자들보다 뒤
+                    band.enabled = false;
+                    bands.GetArrayElementAtIndex(row).objectReferenceValue = band;
+                }
+                so.ApplyModifiedPropertiesWithoutUndo();
+                changed = true;
+            }
+
+            if (changed)
+            {
+                PrefabUtility.SaveAsPrefabAsset(panelRoot, panelPath);
+                Debug.Log($"85형 실시간 순위 상자·1~3줄 PLAYER 띠 추가: {panelPath}");
+            }
+        }
+        finally
+        {
+            PrefabUtility.UnloadPrefabContents(panelRoot);
+        }
+
+        GameObject canvasRoot = PrefabUtility.LoadPrefabContents(SpectatorPrefabPath);
+        try
+        {
+            var view = canvasRoot.GetComponent<SpectatorScreen>();
+            Transform panel = canvasRoot.transform.Find("Frame").GetChild(0);
+            var so = view != null ? new SerializedObject(view) : null;
+            var boxes = so?.FindProperty("liveRankBoxes");
+            if (so != null && (boxes.arraySize == 0 || boxes.GetArrayElementAtIndex(0).objectReferenceValue == null || rebuildAll))
+            {
+                WireList(view, "liveRankBoxes", new UnityEngine.Object[] { panel.Find("LiveRank_1"), panel.Find("LiveRank_2") });
+                WireList(view, "liveRankTexts", new UnityEngine.Object[]
+                {
+                    panel.Find("LiveRank_1/Text").GetComponent<TMP_Text>(), panel.Find("LiveRank_2/Text").GetComponent<TMP_Text>(),
+                });
+                WireColor(view, ("liveRankColor", YellowColor));
+                PrefabUtility.SaveAsPrefabAsset(canvasRoot, SpectatorPrefabPath);
+                Debug.Log($"85형 실시간 순위 상자 연결: {SpectatorPrefabPath}");
+            }
+        }
+        finally
+        {
+            PrefabUtility.UnloadPrefabContents(canvasRoot);
+        }
     }
 
     // 예전에 만든 85형 프리팹의 랭킹 표에 PLAYER 줄 순위 숫자·강조가 없으면 (예전 순위 숫자는 지우고) 다시 만든다

@@ -262,6 +262,17 @@ def sparkle(seconds=0.6, base=84):
     return out
 
 
+def sfx_rank_up():
+    # 85형 실시간 순위 상승: 짧게 위로 튀는 두 음 + 반짝임 (경주 BGM 위에서도 들리되 짧고 가볍게)
+    out = np.zeros(int(RATE * 0.6))
+    for k, n in enumerate((84, 91)):
+        s = (osc(hz(n), 0.22, "tri") + osc(hz(n) * 2, 0.22) * 0.25) * adsr(int(RATE * 0.22), 0.002, 0.05, 0.4, 0.15)
+        place(out, k * 0.07, s, 0.45)
+    place(out, 0.0, zap(0.12, 600, 2400, "saw", 4500) * adsr(int(RATE * 0.12), 0.002, 0.04, 0.5, 0.05), 0.18)
+    place(out, 0.1, sparkle(0.35, 96), 0.5)
+    return echo(out, 0.08, 0.25, 0.2, 2)
+
+
 def sfx_join():
     # 전원이 켜지는 소리: 아래에서 위로 충전 + 확정 핑
     up = zap(0.28, 180, 1400, "saw", 3500) * adsr(int(RATE * 0.28), 0.01, 0.1, 0.8, 0.05) * 0.5
@@ -537,6 +548,7 @@ TABLE = {
         {"key": "ranking", "file": "sfx_ranking.wav", "volume": 1.0},
         {"key": "cheer", "file": "sfx_cheer.wav", "volume": 0.7},
         {"key": "applause", "file": "sfx_applause.wav", "volume": 0.9},
+        {"key": "rank_up", "file": "sfx_rank_up.wav", "volume": 0.8},
     ],
 }
 
@@ -567,6 +579,7 @@ def main():
     save("sfx_tick.wav", sfx_tick(), force, 0.7)
     save("sfx_cheer.wav", sfx_cheer(), force)
     save("sfx_applause.wav", sfx_applause(), force)
+    save("sfx_rank_up.wav", sfx_rank_up(), force, 0.8)
 
     # sound.json: 없으면 새로 쓰고, 있으면 없는 키만 덧붙인다 (현장에서 바꾼 파일 이름·볼륨은 지킨다)
     table_path = os.path.join(OUT, "sound.json")

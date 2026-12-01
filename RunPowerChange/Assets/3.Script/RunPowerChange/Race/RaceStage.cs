@@ -3,7 +3,10 @@ using UnityEngine;
 // 디자이너 3D 맵(RaceMap 프리팹 루트)의 연출. 캐릭터는 제자리에서 뛰고 바닥·기둥·결승선이 다가온다 (연출 참조 PPT).
 //  - 기둥·유리벽 세트(scrollItems)는 화면 쪽(-앞)으로 흘러가고, 카메라 뒤로 지나가면 맨 안쪽으로 돌아간다 (루핑).
 //  - 레일·바닥 화살표의 텍스처 흐름 애니메이션(scrollAnimators)은 같은 빠르기로 재생한다.
-//  - 흐르는 빠르기 = 지금 달리는 캐릭터 중 가장 빠른 속도. 아무도 달리지 않으면 멈춘다.
+//  - 흐르는 배경은 화면마다 한 벌씩(Screen1 / Screen2 / SpectatorOnly 레이어) 두고 화면마다 다른 빠르기로 흘린다.
+//    32형은 그 화면 체험자(제자리 캐릭터)의 속도, 85형은 화면 기준 레인(원래 자리에 보이는 바퀴)의 속도.
+//    한 벌을 가장 빠른 사람 속도로 같이 흘리면, 손잡이를 놓아 멈춘 사람 화면에서도 상대(또는 1위 고스트)가 달리는 동안
+//    바닥이 흘러 캐릭터가 계속 앞으로 가는 것처럼 보이기 때문이다. 그 화면 레인이 비어 있으면 가장 빠른 레인 속도로 흐른다.
 //  - 결승선은 체험 끝나기 finishApproachSeconds 전부터 다가와 끝나는 순간 캐릭터를 지나간다.
 //  - 32형은 화면마다 자기 캐릭터가 제자리이고 상대가 거리 차만큼 앞/뒤로 간다 (ScreenGapZ, 앞설 때 상대는 화면 밖으로 나가도 됨).
 //    배경이 루프라도 앞뒤 간격은 실제 거리 차 그대로다: 거리 차 1m = 바닥이 1m 흐르는 만큼(raceScrollPerMeter 유닛).
@@ -67,7 +70,11 @@ public class RaceStage : MonoBehaviour
     [SerializeField] private float leaderSharpness = 6f;
     private float leaderShown;
 
+    // 가장 빠른 레인 속도 (평활). 화면별 흐르는 빠르기는 ScrollSpeedMps.
     public float WorldSpeedMps { get; private set; }
+    // 화면별 배경이 흐르는 빠르기 (m/s, 평활). view: 0 = 쳇바퀴 1 화면, 1 = 쳇바퀴 2 화면, 2 = 85형
+    public float ScrollSpeedMps(int view) => view >= 0 && view < ViewCount && scrollViews[view] != null ? scrollViews[view].speedMps : 0f;
+    public const int SpectatorView = ScreenCount;
     public Vector3 LocalForward => Vector3.forward;
     public Vector3 RecordLineCenter => recordLine != null ? recordLine.position : Vector3.zero;
     public bool RecordLineVisible => recordLine != null && recordLine.gameObject.activeSelf;
@@ -114,7 +121,19 @@ public class RaceStage : MonoBehaviour
     private static float ScreenMaxAheadM => Mathf.Max(0f, JsonManager.instance.gameDynamicData.raceScreenMaxAheadM);
 
     private const int ScreenCount = 2;
+    private const int ViewCount = ScreenCount + 1;
     private readonly Transform[] screenLines = new Transform[ScreenCount];
+
+    // 화면별 흐르는 배경 한 벌
+    private class ScrollView
+    {
+        public Transform[] items;
+        public Animator[] animators;
+        public float speedMps;
+    }
+    private readonly ScrollView[] scrollViews = new ScrollView[ViewCount];
+    // 지금 달리는 레인 중 가장 뒤처진 레인 (85형 화면 기준 레인)
+    private RaceRunner trailingRunner;
 
     private Vector3 finishBase;
     private Vector3 recordBase;
@@ -152,6 +171,35 @@ public class RaceStage : MonoBehaviour
                 screenLines[i] = line;
             }
         }
+        BuildScrollViews();
+    }
+
+    // 맵의 흐르는 배경(원본)은 쳇바퀴 1 화면용으로 쓰고, 쳇바퀴 2 화면·85형용은 복제해 레이어만 바꾼다.
+    // 가로등 세트·화살표에는 조명이 없어 복제해도 밝기가 바뀌지 않는다. 복제본의 충돌체는 지운다.
+    private void BuildScrollViews()
+    {
+        Transform[] items = scrollItems ?? new Transform[0];
+        Animator[] animators = scrollAnimators ?? new Animator[0];
+        for (int v = 0; v < ViewCount; v++)
+        {
+            int layer = RaceLayers.Layer(v < ScreenCount ? RaceLayers.Screen(v + 1) : RaceLayers.SpectatorOnly);
+            var view = new ScrollView { items = new Transform[items.Length], animators = new Animator[animators.Length] };
+            for (int i = 0; i < items.Length; i++)
+                view.items[i] = items[i] == null ? null : v == 0 ? items[i] : CloneFor(items[i].gameObject, v).transform;
+            for (int i = 0; i < animators.Length; i++)
+                view.animators[i] = animators[i] == null ? null : v == 0 ? animators[i] : CloneFor(animators[i].gameObject, v).GetComponent<Animator>();
+            foreach (var t in view.items) if (t != null) RaceLayers.SetLayerRecursively(t.gameObject, layer);
+            foreach (var a in view.animators) if (a != null) RaceLayers.SetLayerRecursively(a.gameObject, layer);
+            scrollViews[v] = view;
+        }
+    }
+
+    private static GameObject CloneFor(GameObject source, int view)
+    {
+        GameObject copy = Instantiate(source, source.transform.parent);
+        copy.name = $"{source.name}_{(view < ScreenCount ? "Screen" + (view + 1) : "Spectator")}";
+        foreach (var c in copy.GetComponentsInChildren<Collider>(true)) Destroy(c);
+        return copy;
     }
 
     private void OnDestroy()
@@ -279,43 +327,59 @@ public class RaceStage : MonoBehaviour
         float dt = Time.unscaledDeltaTime;
         float fastest = 0f;
         float trailing = float.MaxValue;
+        trailingRunner = null;
         foreach (var r in runners)
         {
             if (r == null || !r.IsActive) continue;
             fastest = Mathf.Max(fastest, r.SpeedMps);
-            trailing = Mathf.Min(trailing, r.DistanceM);
+            if (r.DistanceM < trailing)
+            {
+                trailing = r.DistanceM;
+                trailingRunner = r;
+            }
         }
         trailingDistance = trailing == float.MaxValue ? 0f : trailing;
         UpdateSpectatorFollow(dt);
-        WorldSpeedMps = Mathf.Lerp(WorldSpeedMps, fastest, 1f - Mathf.Exp(-speedSharpness * dt));
+        float blend = 1f - Mathf.Exp(-speedSharpness * dt);
+        WorldSpeedMps = Mathf.Lerp(WorldSpeedMps, fastest, blend);
+        for (int v = 0; v < ViewCount; v++)
+            if (scrollViews[v] != null) scrollViews[v].speedMps = Mathf.Lerp(scrollViews[v].speedMps, ViewTargetSpeed(v, fastest), blend);
 
         foreach (var r in runners)
             if (r != null) r.ApplyStage(this, dt);
 
-        Scroll(dt);
+        foreach (var view in scrollViews) Scroll(view, dt);
         UpdateFinish();
         UpdateRecordLine();
     }
 
-    private void Scroll(float dt)
+    // 화면 view 의 배경이 흐를 빠르기: 그 화면에서 제자리(원래 자리)에 보이는 레인의 속도
+    //  - 32형: 그 화면 레인(체험자 또는 1위 고스트). 비어 있으면 가장 빠른 레인
+    //  - 85형: 화면 기준 레인 (평소 가장 뒤처진 레인, 앞선 사람 시점이면 앞선 레인)
+    private float ViewTargetSpeed(int view, float fastest)
     {
-        float move = WorldSpeedMps * UnitsPerMeter * dt;
-        if (scrollItems != null)
+        RaceRunner own;
+        if (view < ScreenCount) own = Runner(view + 1);
+        else own = followLead && leadPlayer != null ? leadPlayer : trailingRunner;
+        return own != null && own.IsActive ? own.SpeedMps : fastest;
+    }
+
+    private void Scroll(ScrollView view, float dt)
+    {
+        if (view == null) return;
+        float move = view.speedMps * UnitsPerMeter * dt;
+        foreach (var item in view.items)
         {
-            foreach (var item in scrollItems)
-            {
-                if (item == null) continue;
-                Vector3 p = item.localPosition;
-                p.z -= move;
-                if (p.z < recycleBehindZ) p.z += loopLength;
-                item.localPosition = p;
-            }
+            if (item == null) continue;
+            Vector3 p = item.localPosition;
+            p.z -= move;
+            if (p.z < recycleBehindZ) p.z += loopLength;
+            item.localPosition = p;
         }
 
-        float animSpeed = WorldSpeedMps / Mathf.Max(0.1f, scrollAnimationMps);
-        if (scrollAnimators != null)
-            foreach (var a in scrollAnimators)
-                if (a != null) a.speed = animSpeed;
+        float animSpeed = view.speedMps / Mathf.Max(0.1f, scrollAnimationMps);
+        foreach (var a in view.animators)
+            if (a != null) a.speed = animSpeed;
     }
 
     private void UpdateFinish()

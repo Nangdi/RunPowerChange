@@ -15,6 +15,8 @@ public class GameSettingData
     public bool showMouseCursor;
     // 보조 모니터 터치 위치 보정 (Unity 2022.3.60 이하 Windows 버그 우회, WindowsTouchInput). 끄면 Unity 터치를 그대로 쓴다.
     public bool useWindowsTouchFix = true;
+    // 85형 관전 화면: 달리는 동안 PLAYER 01/02 의 실시간 종합 순위(발전량 아래 "현재 3위 / 24명", 아래 발전왕 표에 PLAYER 줄)를 보여 줄지
+    public bool showSpectatorLiveRank = true;
 }
 
 // 쳇바퀴 1대의 장치·화면 연결.

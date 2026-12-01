@@ -121,6 +121,7 @@ public static class PowerPlayTest
         Start(dir, false, false, false, false, false, false);
         SessionState.SetBool(FollowKey, true);
         SessionState.SetBool(GripKey, false);
+        SessionState.SetBool(LiveKey, false);
     }
 
     // 손잡이 점검: 2인 경주를 같은 속도로 30초 달리고, 쳇바퀴 1 만 GripScript 구간 동안 손잡이를 놓는다 (FREE → HOLD).
@@ -132,6 +133,37 @@ public static class PowerPlayTest
     }
 
     private const string GripKey = "PowerPlayTest.GripScenario";
+    private const string LiveKey = "PowerPlayTest.LiveRankScenario";
+
+    // 85형 실시간 순위 점검: 오늘 기록 8개를 깔아 두고 2인 경주(30초). 쳇바퀴 1 은 처음 10초 느리게 달리다 빨라져 기록들을 제치고,
+    // 쳇바퀴 2 는 일정하게 달린다. 달리는 동안 85형을 몇 번 캡처하고 follow.csv 의 lr1·lr2(화면 순위) 열로 순위 변화를 본다.
+    public static void StartLiveRank(string dir)
+    {
+        StartFollow(dir);
+        SessionState.SetBool(LiveKey, true);
+    }
+
+    private static bool LiveMode => SessionState.GetBool(LiveKey, false);
+    // (달리기 시작 후 초, 쳇바퀴 1 km/h, 쳇바퀴 2 km/h)
+    private static readonly float[,] LiveScript = { { 0f, 6f, 12f }, { 10f, 20f, 12f } };
+    private static readonly float[] LiveCaptureAt = { 3f, 9f, 15f, 21f, 27f };
+
+    // 오늘 기록 8개 (발전량 고르게). 시험 기록은 끝나면 시험 전 파일로 되돌린다.
+    private static void SeedLiveRecords()
+    {
+        var c = Cfg;
+        for (int k = 1; k <= 8; k++)
+        {
+            float wh = 0.011f * k;
+            var s = Session(k % 2 == 0 ? 2 : 1);
+            s.Ranking.Add(new PowerRecord
+            {
+                ticks = DateTime.Now.AddMinutes(-10 * k).Ticks, wheelId = s.WheelId, energyWh = wh,
+                scaledEnergyWh = PowerModel.ScaledEnergyWh(wh, c), saleWon = 10f * k, distanceM = 30f * k, voltageId = "",
+            });
+        }
+        Log($"  [live] 오늘 기록 {WheelRankingStore.TotalCount}개 깔아 둠");
+    }
 
     // (달리기 시작 후 초, 쳇바퀴 1 km/h, 쳇바퀴 2 km/h)
     private static readonly float[,] GripScript = { { 0f, 12f, 12f } };
@@ -158,11 +190,15 @@ public static class PowerPlayTest
 
     private static void BuildFollowSteps(GameDynamicData c)
     {
-        c.runSeconds = GripMode ? 30f : 100f;
+        c.runSeconds = GripMode || LiveMode ? 30f : 100f;
         gripSentFree = false;
+        if (LiveMode) Add(0.5f, "live_seed", SeedLiveRecords);
         Add(1f, "follow_start_w1", () => Session(1).StartExperience());
         Add(2.2f, "follow_start_w2", () => Session(2).StartExperience());
         Add(4f, "follow_wait_run", () => Log("  [follow] 달리기 시작"), () => GameRound.Instance.Current == GameRound.Phase.Run);
+        if (LiveMode)
+            foreach (float at in LiveCaptureAt)
+                Add(4f + at, $"live_{at:00}s", () => CaptureSpectator($"live_{GameRound.Instance.RunElapsed:00}s"));
         // 시험 시계는 달리기 시작을 기다리는 동안 멈춰 있으므로, 시작 뒤 달리기 시간이 지난 시각에 끝을 확인한다
         Add(4f + c.runSeconds + 2f, "follow_end", () => { Array.Clear(speedKmh, 0, speedKmh.Length); Log("  [follow] 달리기 끝"); },
             () => GameRound.Instance.Current != GameRound.Phase.Run);
@@ -174,7 +210,7 @@ public static class PowerPlayTest
         var round = GameRound.Instance;
         if (round == null || round.Current != GameRound.Phase.Run) return;
         float t = round.RunElapsed;
-        float[,] script = GripMode ? GripScript : FollowScript;
+        float[,] script = GripMode ? GripScript : LiveMode ? LiveScript : FollowScript;
         int row = 0;
         for (int i = 0; i < script.GetLength(0); i++)
             if (t >= script[i, 0]) row = i;
@@ -207,7 +243,7 @@ public static class PowerPlayTest
         var spec = UnityEngine.Object.FindObjectOfType<SpectatorScreen>();
         var so = spec != null ? new SerializedObject(spec) : null;
         if (followTrace.Length == 0)
-            followTrace.AppendLine("frame,run,kmh1,kmh2,d1,d2,base,lead,cut,tq,lq,vy1,vy2,ahead1,ahead2,behind1,behind2,record,sd1,sd2,e1,e2,sp1,sp2,hr1,hr2");
+            followTrace.AppendLine("frame,run,kmh1,kmh2,d1,d2,base,lead,cut,tq,lq,vy1,vy2,ahead1,ahead2,behind1,behind2,record,sd1,sd2,e1,e2,sp1,sp2,hr1,hr2,rs1,rs2,ss1,ss2,ss3,lr1,lr2");
         string Active(string prop, int i)
         {
             var arr = so?.FindProperty(prop);
@@ -225,7 +261,9 @@ public static class PowerPlayTest
             $"{(stage.SpectatorFollowingLeader ? 1 : 0)},{(stage.SpectatorCut ? 1 : 0)},{(stage.TrailingQuit ? 1 : 0)},{(stage.LeadingQuit ? 1 : 0)}," +
             $"{Vy(1):0.0000},{Vy(2):0.0000},{Active("aheadMarkers", 0)},{Active("aheadMarkers", 1)},{Active("behindMarkers", 0)},{Active("behindMarkers", 1)},{Active("aheadMarkers", 2)}," +
             $"{Session(1).DistanceM:0.00},{Session(2).DistanceM:0.00},{Session(1).EnergyWh:0.0000},{Session(2).EnergyWh:0.0000}," +
-            $"{Session(1).SpeedKmh:0.0},{Session(2).SpeedKmh:0.0},{(Session(1).HandsReleased ? 1 : 0)},{(Session(2).HandsReleased ? 1 : 0)}");
+            $"{Session(1).SpeedKmh:0.0},{Session(2).SpeedKmh:0.0},{(Session(1).HandsReleased ? 1 : 0)},{(Session(2).HandsReleased ? 1 : 0)}," +
+            $"{stage.Runner(1).SpeedMps:0.00},{stage.Runner(2).SpeedMps:0.00},{stage.ScrollSpeedMps(0):0.00},{stage.ScrollSpeedMps(1):0.00},{stage.ScrollSpeedMps(RaceStage.SpectatorView):0.00}," +
+            $"{(spec != null ? spec.LiveRankShown(1) : -1)},{(spec != null ? spec.LiveRankShown(2) : -1)}");
     }
 
     private static void WritePreviousDayLeader()

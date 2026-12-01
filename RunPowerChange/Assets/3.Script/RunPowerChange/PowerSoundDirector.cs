@@ -11,6 +11,7 @@ using UnityEngine;
 //  select (전압 선택) / card (판매 카드가 하나씩 나타날 때) / ranking (랭킹 화면)
 //  판매 금액 카운트(SaleSlot): tick (금액이 오르는 동안) / money (얻은 금액에 도달했을 때)
 //  85형 관전 화면 발표: cheer (달리기가 끝나 승자·도전 결과 발표, 관중 환호) / applause (종합 순위 발표, 박수)
+//  85형 실시간 순위: rank_up (달리는 동안 순위가 올라 상위 RankUpSoundTop 위 안에 들 때)
 public class PowerSoundDirector : MonoBehaviour
 {
     [SerializeField] private WheelSession[] sessions;
@@ -28,16 +29,26 @@ public class PowerSoundDirector : MonoBehaviour
     {
         SpectatorScreen.WinnerAnnounced += PlayCheer;
         SpectatorScreen.RankingRevealed += PlayApplause;
+        SpectatorScreen.LiveRankUp += PlayRankUp;
     }
 
     private void OnDisable()
     {
         SpectatorScreen.WinnerAnnounced -= PlayCheer;
         SpectatorScreen.RankingRevealed -= PlayApplause;
+        SpectatorScreen.LiveRankUp -= PlayRankUp;
     }
 
     private static void PlayCheer() => SoundManager.PlaySfx("cheer");
     private static void PlayApplause() => SoundManager.PlaySfx("applause");
+
+    // 실시간 순위 상승음은 85형 발전왕 표(1~5위)에 들어올 때부터만 낸다.
+    // 기록이 많은 날에는 달리기 초반에 아래 순위를 빠르게 지나가며 계속 오르므로 그때마다 울리면 시끄럽다.
+    private const int RankUpSoundTop = 5;
+    private static void PlayRankUp(int wheelId, int rank)
+    {
+        if (rank <= RankUpSoundTop) SoundManager.PlaySfx("rank_up");
+    }
 
     private void Start()
     {

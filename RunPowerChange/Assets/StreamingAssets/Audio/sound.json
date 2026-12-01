@@ -76,6 +76,11 @@
             "key": "applause",
             "file": "sfx_applause.wav",
             "volume": 0.9
+        },
+        {
+            "key": "rank_up",
+            "file": "sfx_rank_up.wav",
+            "volume": 0.8
         }
     ]
 }

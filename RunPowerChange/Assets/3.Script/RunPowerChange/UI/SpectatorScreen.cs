@@ -23,6 +23,12 @@ using UnityEngine.UI;
 //    1인 체험은 같이 달린 1위 기록(고스트)과 같은 기준(달린 거리)으로 돌파했는지 본다.
 // 랭킹은 두 쳇바퀴의 기록을 합쳐(종합순위) 보여 준다. 평소에는 1~5위 기록. 회차가 끝나 종합 순위를 발표하는 동안만
 // 아래 줄(2인이면 4·5위 자리, 1인이면 5위 자리)을 이번 참가자의 PLAYER 줄(방금 기록과 종합 순위, 레인 색 강조)로 바꾼다.
+// 실시간 순위 (달리는 동안, 설정 showSpectatorLiveRank 로 끄고 켬):
+//  - 위: PLAYER 01/02 발전량 숫자 아래 "현재 3위 / 24명" 상자 (LiveRank_n). 순위가 오르면 상자가 커졌다 돌아오고 LiveRankUp 을 알린다.
+//  - 아래 칸: 랭킹 칸에 고정하고, 발전왕 표에 PLAYER 줄을 지금 순위 자리에 끼워 넣는다 (레인 색 강조). 5위 밖이면 맨 아래 줄.
+//    판매왕 표는 평소 1~5위 그대로.
+//  - 순위 기준은 32형 발전 화면의 "지금 기록이면 몇 등"과 같다 (WheelSession.LiveEnergyRank: 오늘 기록 + 같이 달리는 상대의 지금 발전량).
+//  - 접전에서 순위가 깜박이지 않게, 바뀐 순위가 LiveRankHoldSeconds 동안 이어질 때만 화면에 반영한다 (위 상자와 아래 표가 같은 값).
 // 캔버스 출력 디스플레이는 Setting.json spectatorDisplayIndex 를 따른다.
 public class SpectatorScreen : MonoBehaviour
 {
@@ -30,6 +36,8 @@ public class SpectatorScreen : MonoBehaviour
     public static event System.Action WinnerAnnounced;
     // 종합 순위 발표 시작 (소리 연결용)
     public static event System.Action RankingRevealed;
+    // 달리는 동안 실시간 순위가 올랐다 (wheelId, 새 순위). 소리 연결용
+    public static event System.Action<int, int> LiveRankUp;
 
     [SerializeField] private Canvas canvas;
     [SerializeField] private WheelSession[] sessions;
@@ -79,6 +87,32 @@ public class SpectatorScreen : MonoBehaviour
     [SerializeField] private SpectatorNotice notice;
     [Tooltip("달리기 시작 후 GO 를 보여 주는 시간(초)")]
     [SerializeField] private float goSeconds = 1f;
+
+    [Header("실시간 순위 (달리는 동안, sessions 와 같은 순서)")]
+    [Tooltip("발전량 숫자 아래 \"현재 3위 / 24명\" 상자. 비워두면 표시하지 않음")]
+    [SerializeField] private RectTransform[] liveRankBoxes;
+    [SerializeField] private TMP_Text[] liveRankTexts;
+    [Tooltip("순위가 오를 때 상자가 커지는 배율과 돌아오는 시간(초)")]
+    [SerializeField] private float liveRankPopScale = 1.25f;
+    [SerializeField] private float liveRankPopSeconds = 0.45f;
+    [Tooltip("순위 숫자 색")]
+    [SerializeField] private Color liveRankColor = new Color32(251, 176, 59, 255);
+
+    // 바뀐 순위가 이 시간(초) 이어져야 화면에 반영한다 (접전에서 깜박임 방지)
+    private const float LiveRankHoldSeconds = 0.5f;
+    // 달리는 동안 발전왕 표를 다시 그리는 간격(초) (PLAYER 줄 발전량 숫자)
+    private const float LiveTableRefreshSeconds = 0.2f;
+
+    private class LiveRank
+    {
+        public int shown;          // 화면에 보이는 순위 (0 = 표시 안 함)
+        public int pending;        // 바뀌려는 순위
+        public float pendingSince;
+        public float popTime = -1f;
+    }
+    private LiveRank[] liveRanks;
+    private bool liveTableShown;
+    private float nextLiveTableTime;
 
     private float nextRefreshTime;
     private int bottomIndex;
@@ -171,6 +205,7 @@ public class SpectatorScreen : MonoBehaviour
         if (JsonManager.instance == null) return;
         UpdateRound();
         UpdatePlayers();
+        UpdateLiveRanks();
         UpdateRecordTag();
         UpdateAheadMarkers();
         UpdateBehindMarkers();
@@ -179,10 +214,147 @@ public class SpectatorScreen : MonoBehaviour
         UpdateNotice();
 
         // 세션 랭킹은 WheelSession.Start 에서 만들어지고 날짜가 바뀌면 비워지므로 주기적으로 다시 그린다. 기록이 바뀌면 바로 그린다.
-        if (Time.unscaledTime >= nextRefreshTime || rankingVersion != WheelRankingStore.Version)
+        // 달리는 동안에는 PLAYER 줄 발전량이 계속 바뀌므로 짧은 간격으로, 달리기가 끝나면 한 번 평소 표로 되돌린다.
+        bool live = LiveTableActive;
+        if (live != liveTableShown || (live && Time.unscaledTime >= nextLiveTableTime))
+        {
+            liveTableShown = live;
+            nextLiveTableTime = Time.unscaledTime + LiveTableRefreshSeconds;
+            RefreshRanking();
+        }
+        else if (Time.unscaledTime >= nextRefreshTime || rankingVersion != WheelRankingStore.Version)
         {
             nextRefreshTime = Time.unscaledTime + 10f;
             RefreshRanking();
+        }
+    }
+
+    // ── 실시간 순위 (달리는 동안) ──────────────────────────
+
+    // 화면에 보이는 실시간 순위 (0 = 표시 안 함). 시험 기록용
+    public int LiveRankShown(int wheelId)
+    {
+        for (int i = 0; liveRanks != null && i < sessions.Length && i < liveRanks.Length; i++)
+            if (sessions[i] != null && sessions[i].WheelId == wheelId) return liveRanks[i].shown;
+        return 0;
+    }
+
+    private static bool LiveRankEnabled => JsonManager.instance.gameSettingData == null || JsonManager.instance.gameSettingData.showSpectatorLiveRank;
+
+    // 달리는 중이고 실시간 순위를 보여 줌 (아래 칸 랭킹 고정, 발전왕 표에 PLAYER 줄)
+    private bool LiveTableActive
+    {
+        get
+        {
+            if (!LiveRankEnabled || liveRanks == null) return false;
+            foreach (var r in liveRanks)
+                if (r.shown > 0) return true;
+            return false;
+        }
+    }
+
+    private void UpdateLiveRanks()
+    {
+        if (liveRanks == null || liveRanks.Length != sessions.Length)
+        {
+            liveRanks = new LiveRank[sessions.Length];
+            for (int i = 0; i < liveRanks.Length; i++) liveRanks[i] = new LiveRank();
+        }
+
+        var round = GameRound.Instance;
+        bool enabled = LiveRankEnabled && round != null && round.Current == GameRound.Phase.Run;
+        float now = Time.unscaledTime;
+        for (int i = 0; i < sessions.Length; i++)
+        {
+            WheelSession s = sessions[i];
+            LiveRank live = liveRanks[i];
+            bool running = enabled && s != null && s.IsRunning && round.IsParticipant(s);
+            if (!running)
+            {
+                live.shown = live.pending = 0;
+                live.popTime = -1f;
+            }
+            else
+            {
+                int raw = s.LiveEnergyRank;
+                if (live.shown <= 0) live.shown = raw;   // 달리기 시작: 바로 보여 줌
+                else if (raw == live.shown) live.pending = 0;
+                else if (raw != live.pending)
+                {
+                    live.pending = raw;
+                    live.pendingSince = now;
+                }
+                else if (now - live.pendingSince >= LiveRankHoldSeconds)
+                {
+                    bool up = raw < live.shown;
+                    Debug.Log($"[Spectator] PLAYER {s.WheelId:00} 실시간 순위 {live.shown} → {raw}위 (오늘 {s.LiveTotal}명)");
+                    live.shown = raw;
+                    live.pending = 0;
+                    if (up)
+                    {
+                        live.popTime = now;
+                        LiveRankUp?.Invoke(s.WheelId, raw);
+                    }
+                    nextLiveTableTime = 0f;   // 표도 바로 다시 그림
+                }
+            }
+            ShowLiveRankBox(i, s, live, now);
+        }
+    }
+
+    private void ShowLiveRankBox(int i, WheelSession s, LiveRank live, float now)
+    {
+        RectTransform box = liveRankBoxes != null && i < liveRankBoxes.Length ? liveRankBoxes[i] : null;
+        if (box == null) return;
+        bool show = live.shown > 0;
+        if (box.gameObject.activeSelf != show) box.gameObject.SetActive(show);
+        if (!show) return;
+
+        string color = ColorUtility.ToHtmlStringRGB(liveRankColor);
+        SetText(liveRankTexts, i, $"현재 <color=#{color}><size=130%>{live.shown}</size></color>위 <size=70%>/ {s.LiveTotal}명</size>");
+
+        // 순위가 오르면 커졌다가 돌아온다
+        float t = live.popTime >= 0f ? (now - live.popTime) / Mathf.Max(0.05f, liveRankPopSeconds) : 1f;
+        float scale = t < 1f ? Mathf.Lerp(liveRankPopScale, 1f, EaseOut(t)) : 1f;
+        box.localScale = Vector3.one * scale;
+    }
+
+    private static float EaseOut(float t) => 1f - Mathf.Pow(1f - Mathf.Clamp01(t), 3f);
+
+    // 발전왕 표: 오늘 기록 사이에 달리는 PLAYER 를 지금 순위(화면에 보이는 순위) 자리에 끼워 넣는다.
+    // 위 줄부터 채우며, PLAYER 순위가 그 줄 순위 이하이면 PLAYER, 아니면 다음 기록. 남은 줄이 남은 PLAYER 수와 같아지면
+    // 나머지는 PLAYER 로 채운다 (5위 밖 PLAYER 는 맨 아래 줄에 자기 순위와 함께).
+    // 그래서 기록 줄의 순위는 항상 줄 번호와 같다 (1~3줄은 판 그림에 순위 숫자가 그려져 있음).
+    private void FillLive(RankTableView table, WheelRankingStore.Kind kind)
+    {
+        var players = new List<(WheelSession s, int rank)>();
+        for (int i = 0; i < sessions.Length; i++)
+            if (sessions[i] != null && liveRanks[i].shown > 0) players.Add((sessions[i], liveRanks[i].shown));
+        players.Sort((a, b) => a.rank != b.rank ? a.rank.CompareTo(b.rank) : a.s.WheelId.CompareTo(b.s.WheelId));
+
+        int n = table.RowCount;
+        List<PowerRecord> records = WheelRankingStore.TotalTop(kind, n);
+        var rowRecords = new List<PowerRecord>(n);
+        var playerRows = new List<(int row, WheelSession s, int rank)>();
+        int pi = 0, ri = 0;
+        for (int row = 0; row < n; row++)
+        {
+            int playersLeft = players.Count - pi;
+            bool takePlayer = playersLeft > 0 && (playersLeft >= n - row || players[pi].rank <= row + 1 || ri >= records.Count);
+            if (takePlayer)
+            {
+                playerRows.Add((row, players[pi].s, players[pi].rank));
+                rowRecords.Add(null);
+                pi++;
+            }
+            else rowRecords.Add(ri < records.Count ? records[ri++] : null);
+        }
+
+        table.Set(kind, rowRecords, null, 0);
+        foreach (var (row, s, rank) in playerRows)
+        {
+            var now = new PowerRecord { wheelId = s.WheelId, energyWh = s.EnergyWh, scaledEnergyWh = s.ScaledEnergyWh };
+            table.SetRow(row, kind, $"PLAYER {s.WheelId:00}", now, rank, PlayerColor(s.WheelId));
         }
     }
 
@@ -622,9 +794,9 @@ public class SpectatorScreen : MonoBehaviour
     {
         if (bottomGroups == null || bottomGroups.Length == 0) return;
         float interval = Mathf.Max(1f, Config.spectatorInfoSeconds);
-        if (Revealing)
+        if (Revealing || LiveTableActive)
         {
-            // 종합 순위 발표 중에는 랭킹 칸에 고정한다
+            // 종합 순위 발표 중·달리는 동안(실시간 순위)에는 랭킹 칸에 고정한다
             bottomTime = Time.unscaledTime;
             if (bottomIndex != 0) ShowBottom(0, false);
         }
@@ -661,6 +833,11 @@ public class SpectatorScreen : MonoBehaviour
     private void Fill(RankTableView table, WheelRankingStore.Kind kind)
     {
         if (table == null) return;
+        if (kind == WheelRankingStore.Kind.Energy && LiveTableActive)
+        {
+            FillLive(table, kind);
+            return;
+        }
 
         // 종합 순위 발표 중이면 이번 회차에서 기록을 남긴 참가자의 방금 기록과 종합 순위. 순위가 높은 사람을 위 줄에 둔다
         // (같으면 PLAYER 번호 순). 발전왕·판매왕 표마다 따로 정렬하므로 두 표의 줄 순서가 다를 수 있다.
