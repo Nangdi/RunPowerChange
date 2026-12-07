@@ -350,21 +350,19 @@ public class WheelSession : MonoBehaviour
         track = null;
     }
 
-    // 발전량은 프레임 시간(dt)이 아니라 체험 시계(RunElapsed)가 흐른 만큼만 적산한다.
-    // 프레임 시간을 그대로 쓰면, PC 가 잠깐 멈춘 뒤의 긴 프레임에서 체험 시간이 끝났는데도 멈춘 시간 전체만큼 발전량이 더해지고,
-    // 그 프레임에 GameRound 가 달리기를 끝내는 순서(스크립트 실행 순서)에 따라 한 쳇바퀴에만 더해져 승자·순위가 뒤바뀐다.
+    // 체험 시계(RunElapsed)는 GameRound 시계를 따른다 (프레임 시간을 그대로 쓰면 긴 프레임에서 체험 시간을 넘어간다).
+    // 발전량은 시간 적산이 아니라 손잡이를 잡고 달린 거리(DistanceM)로만 계산한다 → 같은 위치면 같은 발전량.
     private void TickRun(float dt)
     {
-        float elapsed = Round != null ? Round.RunElapsed : Mathf.Min(RunDuration, RunElapsed + dt);
-        float runDt = Mathf.Max(0f, elapsed - RunElapsed);
-        RunElapsed = elapsed;
+        RunElapsed = Round != null ? Round.RunElapsed : Mathf.Min(RunDuration, RunElapsed + dt);
         if (sensor != null)
         {
             double now = sensor.TotalDistanceM;
             if (!HandsReleased) DistanceM += Mathf.Max(0f, (float)(now - lastSensorDistance));
             lastSensorDistance = now;
         }
-        EnergyWh += Watt * runDt / 3600f;
+        // 발전량은 거리로만 계산한다 (위치가 같으면 발전량도 같게). PowerModel.EnergyFromDistance 참고
+        EnergyWh = PowerModel.EnergyFromDistance(DistanceM, Config);
         MaxSpeedKmh = Mathf.Max(MaxSpeedKmh, SpeedKmh);
 
         // 고스트·최고 랭킹 선용 시간별 거리

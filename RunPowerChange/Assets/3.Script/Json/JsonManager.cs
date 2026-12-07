@@ -97,7 +97,7 @@ public class GameDynamicData
     // 회전 신호 1개당 게임 이동거리(m) = 실제 거리 × 속도 배율
     public float GameDistancePerPulseM => DistancePerPulseM * SpeedMultiplier;
 
-    // 환산 발전출력(W) = min(MaxWatt, 속도(km/h) × wattPerKmh)
+    // 환산 발전출력(W) = min(MaxWatt, 속도(km/h) × wattPerKmh). 발전량(Wh)은 거리로만 계산 = 거리(m) × wattPerKmh / 1000 (PowerModel.EnergyFromDistance)
     // 현장 기본 1: 12km/h 로 달리면 12W. 20 이면 걷기 5km/h 100W, 구성안 예시 150W = 7.5km/h (직경 2m 쳇바퀴 1km/h ≈ 2.65rpm)
     public float wattPerKmh = 1f;
     // 최대 출력(W)은 따로 정하지 않고 wattPerKmh × speedometerMaxKmh 로 계산한다.

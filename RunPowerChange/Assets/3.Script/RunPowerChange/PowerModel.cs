@@ -31,6 +31,18 @@ public static class PowerModel
         return Mathf.Clamp(speedKmh * cfg.wattPerKmh, 0f, cfg.MaxWatt);
     }
 
+    // 달린 거리(m) → 발전량(Wh). 발전량은 무조건 거리로만 정한다 (같은 위치면 같은 발전량, 앞선 사람이 발전량도 많거나 같음).
+    // 속도 × wattPerKmh 를 시간으로 적산하던 방식은 표시 속도(평활·따라잡기)와 실제 거리가 어긋나고
+    // 최고 출력 제한(MaxWatt)으로 순간 초과분이 잘려, 뒤에 있는 사람이 발전량으로 이기는 경우가 생겼다.
+    // 거리 d(m)를 t초에 달렸으면 평균 속도 = d/t×3.6 km/h, 발전량 = wattPerKmh × 평균속도 × t/3600 = wattPerKmh × d / 1000.
+    // 상한: 체험 시간 내내 최고 출력(MaxWatt)을 낸 값 (게이지가 100%를 넘지 않게. 이것도 거리만의 함수라 순서는 뒤집히지 않는다).
+    public static float EnergyFromDistance(float distanceM, GameDynamicData cfg)
+    {
+        float wh = Mathf.Max(0f, distanceM) * Mathf.Max(0f, cfg.wattPerKmh) / 1000f;
+        float cap = cfg.MaxWatt * Mathf.Max(1f, cfg.runSeconds) / 3600f;
+        return Mathf.Min(wh, cap);
+    }
+
     // 출력(W)으로 saleScaleMinutes 동안 달렸을 때의 발전량(Wh)
     public static float ScaledWh(float watt, GameDynamicData cfg)
     {

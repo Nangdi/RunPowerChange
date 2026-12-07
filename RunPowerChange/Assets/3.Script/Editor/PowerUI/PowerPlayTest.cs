@@ -653,13 +653,13 @@ public static class PowerPlayTest
     }
 
     // 종합순위 점검: 두 쳇바퀴 기록을 합친 순위가 나와야 한다
-    // 발전량은 출력(속도에 비례) × 시간 적산, 거리는 회전 신호 수라 따로 계산된다. 일정한 속도로 달리면 거리 1m 당 발전량은 두 쳇바퀴가 같아야 한다.
+    // 발전량은 거리로만 계산한다 (PowerModel.EnergyFromDistance). 거리 1m 당 발전량은 두 쳇바퀴가 항상 같아야 한다 (상한에 닿지 않았으면).
     private static void CheckEnergyRatio()
     {
         float r1 = Session(1).EnergyWh / Mathf.Max(0.1f, Session(1).DistanceM);
         float r2 = Session(2).EnergyWh / Mathf.Max(0.1f, Session(2).DistanceM);
         float diff = Mathf.Abs(r1 / Mathf.Max(1e-6f, r2) - 1f);
-        Log($"  [energy] 1m 당 발전량 w1 {r1 * 1000f:0.00}mWh/m, w2 {r2 * 1000f:0.00}mWh/m, 차이 {diff * 100f:0}% → {(diff < 0.15f ? "정상" : "실패")}");
+        Log($"  [energy] 1m 당 발전량 w1 {r1 * 1000f:0.00}mWh/m, w2 {r2 * 1000f:0.00}mWh/m, 차이 {diff * 100f:0}% → {(diff < 0.001f ? "정상" : "실패")}");
     }
 
     private static void LogRanks(string tag)
