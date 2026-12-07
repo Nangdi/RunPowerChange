@@ -193,7 +193,8 @@ public class SettingsPanelUI : MonoBehaviour
 
     private void Update()
     {
-        if (Input.GetKeyDown(toggleKey) && panelRoot != null)
+        // 관람 통계 화면처럼 ESC로 닫는 창이 열려 있으면 그 ESC는 그 창이 쓴다 (EscapeGuard)
+        if (Input.GetKeyDown(toggleKey) && panelRoot != null && !(toggleKey == KeyCode.Escape && EscapeGuard.Blocked))
             SetPanelVisible(!panelRoot.activeSelf);
     }
 

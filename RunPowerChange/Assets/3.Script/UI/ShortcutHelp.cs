@@ -11,6 +11,8 @@ public static class ShortcutHelp
     {
         public object Owner;
         public KeyCode Key;
+        // 키가 아닌 조작(예: "좌상단 5회")이면 그 이름. 있으면 Key 대신 보여 준다.
+        public string Label;
         public string Description;
         // 어느 화면에서 동작하는지 (예: "모든 화면", "쳇바퀴 1 발전 중")
         public string Where;
@@ -28,7 +30,7 @@ public static class ShortcutHelp
 
         foreach (var e in entries)
         {
-            if (e.Owner == owner && e.Key == key)
+            if (e.Owner == owner && e.Key == key && string.IsNullOrEmpty(e.Label))
             {
                 e.Description = description;
                 e.Where = where;
@@ -40,6 +42,29 @@ public static class ShortcutHelp
         entries.Add(new Entry { Owner = owner, Key = key, Description = description, Where = where });
         Changed?.Invoke();
     }
+
+    // 키가 아닌 조작(터치 구역 등)을 등록한다. label 이 같으면 설명만 바꾼다.
+    public static void Register(object owner, string label, string description, string where)
+    {
+        if (owner == null || string.IsNullOrEmpty(label)) return;
+
+        foreach (var e in entries)
+        {
+            if (e.Owner == owner && e.Label == label)
+            {
+                e.Description = description;
+                e.Where = where;
+                Changed?.Invoke();
+                return;
+            }
+        }
+
+        entries.Add(new Entry { Owner = owner, Key = KeyCode.None, Label = label, Description = description, Where = where });
+        Changed?.Invoke();
+    }
+
+    // 표시용 이름 (조작 이름이 있으면 그것, 없으면 키 이름)
+    public static string DisplayName(Entry e) => !string.IsNullOrEmpty(e.Label) ? e.Label : KeyName(e.Key);
 
     // owner 가 등록한 키를 모두 지운다 (OnDestroy/OnDisable 에서 호출).
     public static void Unregister(object owner)

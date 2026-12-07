@@ -42,7 +42,7 @@ public class ShortcutHelpPanel : MonoBehaviour
 
         builder.Clear();
         foreach (var e in ShortcutHelp.Entries)
-            builder.AppendLine($"<b>{ShortcutHelp.KeyName(e.Key)}</b>  :  {e.Description}  <color=#9AA0A6>({e.Where})</color>");
+            builder.AppendLine($"<b>{ShortcutHelp.DisplayName(e)}</b>  :  {e.Description}  <color=#9AA0A6>({e.Where})</color>");
         if (ShortcutHelp.Entries.Count == 0) builder.AppendLine("등록된 단축키가 없습니다.");
         listText.text = builder.ToString();
     }
